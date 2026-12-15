@@ -1,15 +1,4 @@
-﻿import { Stack } from 'expo-router';
-import { useEffect } from 'react';
-import { initializeDatabase } from '../database/db';
-
+import { Stack } from 'expo-router';
 export default function RootLayout() {
-  useEffect(() => {
-    initializeDatabase()
-      .then(() => console.log('EASY LIFE database ready'))
-      .catch((error) => console.error('Database error:', error));
-  }, []);
-
-  return (
-    <Stack screenOptions={{ headerShown: false }} />
-  );
+  return <Stack screenOptions={{ headerShown: false }} />;
 }

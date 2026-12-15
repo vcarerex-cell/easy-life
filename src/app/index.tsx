@@ -1,499 +1,299 @@
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
+  Alert, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet,
+  Text, TextInput, View, ActivityIndicator
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { dbPromise, initializeDatabase } from '../database/db';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 
-type Video = {
-  id: number;
+type SavedLink = {
+  id: string;
   title: string;
   url: string;
-  platform: string | null;
-  category: string | null;
+  platform: string;
+  category: string;
+  createdAt: string;
 };
+type Store = { version: 2; links: SavedLink[]; categories: string[] };
 
-const categories = [
-  { name: 'All', icon: '✨' },
-  { name: 'Education', icon: '📚' },
-  { name: 'Finance', icon: '💰' },
-  { name: 'Health', icon: '❤️' },
-  { name: 'Technology', icon: '💻' },
-  { name: 'Business', icon: '💼' },
-  { name: 'Travel', icon: '✈️' },
-  { name: 'Motivation', icon: '🔥' },
-];
+const STORE_KEY = '@easy-life/store-v2';
+const DEFAULT_CATEGORIES = ['Education','Finance','Health','Technology','Business','Travel','Motivation','Other'];
+const C = { bg:'#080D19', panel:'#111B2E', panel2:'#16233A', border:'#263752', blue:'#287BFF', blue2:'#155EEA', text:'#F3F7FF', muted:'#93A4BF', red:'#FF647C', green:'#45D6A0' };
 
-function ActionButton({ title, onPress, secondary = false }: {
-  title: string;
-  onPress: () => void;
-  secondary?: boolean;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.button,
-        secondary && styles.secondaryButton,
-        pressed && styles.pressed,
-      ]}
-    >
-      <Text style={[styles.buttonText, secondary && styles.secondaryText]}>
-        {title}
-      </Text>
-    </Pressable>
-  );
+function platformOf(url: string) {
+  const h = url.toLowerCase();
+  if (h.includes('youtube.com') || h.includes('youtu.be')) return 'YouTube';
+  if (h.includes('instagram.com')) return 'Instagram';
+  if (h.includes('facebook.com') || h.includes('fb.watch')) return 'Facebook';
+  return 'Website';
+}
+function validUrl(value: string) {
+  try { const u = new URL(value); return u.protocol === 'http:' || u.protocol === 'https:'; }
+  catch { return false; }
+}
+function escapeHtml(value: unknown) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] || c));
+}
+function message(title: string, body: string) {
+  if (Platform.OS === 'web') window.alert(`${title}\n\n${body}`);
+  else Alert.alert(title, body);
 }
 
 export default function HomeScreen() {
+  const [store, setStore] = useState<Store>({version:2, links:[], categories:DEFAULT_CATEGORIES});
+  const [ready, setReady] = useState(false);
   const [url, setUrl] = useState('');
-  const [videos, setVideos] = useState<Video[]>([]);
-  const [category, setCategory] = useState('All');
+  const [title, setTitle] = useState('');
+  const [category, setCategory] = useState('Other');
+  const [activeCategory, setActiveCategory] = useState('All');
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  async function loadVideos() {
-    try {
-      await initializeDatabase();
-      const db = await dbPromise;
-      const rows = await db.getAllAsync<Video>(
-        'SELECT id, title, url, platform, category FROM videos ORDER BY id DESC'
-      );
-      setVideos(rows);
-    } catch (error) {
-      console.error('Load error:', error);
-    } finally {
-      setLoading(false);
-    }
-  }
+  const [editing, setEditing] = useState<SavedLink | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCategory, setEditCategory] = useState('Other');
+  const [newCategory, setNewCategory] = useState('');
+  const [showCategory, setShowCategory] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    loadVideos();
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(STORE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Store;
+          if (parsed && Array.isArray(parsed.links)) {
+            setStore({version:2, links:parsed.links, categories:Array.from(new Set([...DEFAULT_CATEGORIES, ...(parsed.categories || [])]))});
+          }
+        }
+      } catch (e) { console.error('Storage load error', e); message('Storage error','Saved library could not be loaded.'); }
+      finally { setReady(true); }
+    })();
   }, []);
 
-  function detectPlatform(link: string) {
-    const value = link.toLowerCase();
-    if (value.includes('youtube.com') || value.includes('youtu.be')) return 'YouTube';
-    if (value.includes('instagram.com')) return 'Instagram';
-    if (value.includes('facebook.com') || value.includes('fb.watch')) return 'Facebook';
-    return 'Website';
+  async function persist(next: Store) {
+    setStore(next);
+    await AsyncStorage.setItem(STORE_KEY, JSON.stringify(next));
   }
 
   async function saveLink() {
-    const cleanUrl = url.trim();
-
-    if (!/^https?:\/\/\S+/i.test(cleanUrl)) {
-      Alert.alert('Invalid link', 'Please paste a valid video URL.');
-      return;
+    const clean = url.trim();
+    if (!validUrl(clean)) { message('Invalid link','Please enter a complete link beginning with https:// or http://'); return; }
+    if (store.links.some(x => x.url.toLowerCase() === clean.toLowerCase())) {
+      message('Duplicate link','This link is already saved in your library.'); return;
     }
-
-    try {
-      await initializeDatabase();
-      const db = await dbPromise;
-      const platform = detectPlatform(cleanUrl);
-      const title = platform + ' video';
-
-      await db.runAsync(
-        'INSERT INTO videos (title, url, platform, category) VALUES (?, ?, ?, ?)',
-        [title, cleanUrl, platform, category === 'All' ? 'Other' : category]
-      );
-
-      setUrl('');
-      await loadVideos();
-      Alert.alert('Saved!', 'Your link has been added to your library.');
-    } catch (error) {
-      console.error('Save error:', error);
-      Alert.alert('Error', 'Could not save this link.');
-    }
-  }
-
-  async function openLink(link: string) {
-    try {
-      await Linking.openURL(link);
-    } catch {
-      Alert.alert('Error', 'Could not open this link.');
-    }
-  }
-
-  async function deleteLink(id: number) {
-    const remove = async () => {
-      try {
-        const db = await dbPromise;
-        await db.runAsync('DELETE FROM videos WHERE id = ?', [id]);
-        await loadVideos();
-      } catch {
-        Alert.alert('Error', 'Could not delete this link.');
-      }
+    const platform = platformOf(clean);
+    const item: SavedLink = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+      title: title.trim() || `${platform} link`,
+      url: clean, platform, category,
+      createdAt: new Date().toISOString()
     };
+    try {
+      await persist({...store, links:[item, ...store.links]});
+      setUrl(''); setTitle('');
+      message('Saved','Your link has been added to My Library.');
+    } catch (e) { console.error(e); message('Save failed','Could not save this link on this device.'); }
+  }
 
+  async function deleteLink(id: string) {
+    const run = async () => { await persist({...store, links:store.links.filter(x=>x.id!==id)}); };
+    if (Platform.OS === 'web') { if (window.confirm('Delete this saved link?')) await run(); }
+    else Alert.alert('Delete link?','Remove this link from your library?',[
+      {text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>{run().catch(()=>message('Error','Delete failed.'));}}
+    ]);
+  }
+
+  function beginEdit(item: SavedLink) {
+    setEditing(item); setEditTitle(item.title); setEditCategory(item.category);
+  }
+  async function saveEdit() {
+    if (!editing) return;
+    const next = {...store, links:store.links.map(x=>x.id===editing.id?{...x,title:editTitle.trim()||x.title,category:editCategory}:x)};
+    await persist(next); setEditing(null);
+  }
+
+  async function addCategory() {
+    const name = newCategory.trim();
+    if (!name) return;
+    if (store.categories.some(x=>x.toLowerCase()===name.toLowerCase())) { message('Already exists','That category already exists.'); return; }
+    await persist({...store,categories:[...store.categories,name]});
+    setNewCategory(''); setShowCategory(false);
+  }
+  async function removeCategory(name: string) {
+    if (DEFAULT_CATEGORIES.includes(name)) { message('Default category','Default categories cannot be removed.'); return; }
+    const next = {...store,categories:store.categories.filter(x=>x!==name),links:store.links.map(x=>x.category===name?{...x,category:'Other'}:x)};
+    await persist(next);
+    if (activeCategory===name) setActiveCategory('All');
+  }
+
+  const filtered = useMemo(()=>store.links.filter(x=>
+    (activeCategory==='All'||x.category===activeCategory) &&
+    (x.title.toLowerCase().includes(search.toLowerCase()) || x.url.toLowerCase().includes(search.toLowerCase()) || x.platform.toLowerCase().includes(search.toLowerCase()))
+  ),[store.links,activeCategory,search]);
+
+  async function exportJSON() {
+    const payload = JSON.stringify({app:'EASY LIFE',version:2,exportedAt:new Date().toISOString(),categories:store.categories,links:store.links},null,2);
+    const filename = `easy-life-backup-${new Date().toISOString().slice(0,10)}.json`;
     if (Platform.OS === 'web') {
-      if (window.confirm('Delete this saved link?')) await remove();
+      const blob = new Blob([payload],{type:'application/json'});
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); URL.revokeObjectURL(a.href);
     } else {
-      Alert.alert('Delete link?', 'Do you want to remove this link?', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: remove },
-      ]);
+      const path = `${FileSystem.cacheDirectory}${filename}`;
+      await FileSystem.writeAsStringAsync(path,payload,{encoding:FileSystem.EncodingType.UTF8});
+      await Sharing.shareAsync(path,{mimeType:'application/json',dialogTitle:'EASY LIFE JSON Backup'});
     }
+    message('Backup ready','Your JSON backup has been created.');
+  }
+
+  async function importJSON() {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({type:['application/json','text/plain'],copyToCacheDirectory:true});
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const text = await FileSystem.readAsStringAsync(picked.assets[0].uri,{encoding:FileSystem.EncodingType.UTF8});
+      const parsed = JSON.parse(text);
+      const incoming = Array.isArray(parsed) ? parsed : parsed.links;
+      if (!Array.isArray(incoming)) throw new Error('Invalid backup format');
+      const valid = incoming.filter((x:any)=>x && typeof x.url==='string' && validUrl(x.url));
+      const merged = [...store.links];
+      let added = 0;
+      for (const x of valid) {
+        if (merged.some(y=>y.url.toLowerCase()===x.url.toLowerCase())) continue;
+        merged.push({id:String(x.id||`${Date.now()}-${Math.random()}`),title:String(x.title||'Imported link'),url:x.url,platform:String(x.platform||platformOf(x.url)),category:String(x.category||'Other'),createdAt:String(x.createdAt||new Date().toISOString())});
+        added++;
+      }
+      const cats = Array.from(new Set([...store.categories,...(Array.isArray(parsed.categories)?parsed.categories:[]),...merged.map(x=>x.category)]));
+      await persist({version:2,links:merged,categories:cats});
+      message('Import complete',`${added} new links imported. Existing duplicates were skipped.`);
+    } catch (e) { console.error(e); message('Import failed','Please select a valid EASY LIFE JSON backup.'); }
   }
 
   async function exportPDF() {
+    if (!store.links.length) { message('Library empty','Save some links before exporting.'); return; }
+    setBusy(true);
     try {
-      await initializeDatabase();
-      const db = await dbPromise;
-      const rows = await db.getAllAsync<Video>(
-        'SELECT title, url, platform, category FROM videos ORDER BY id DESC'
-      );
-
-      if (!rows.length) {
-        Alert.alert('Library empty', 'Save some links before exporting.');
-        return;
-      }
-
-      const escapeHtml = (value: string) =>
-        String(value ?? '').replace(/[&<>"']/g, (char) => ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;',
-        })[char] || char);
-
-      const platforms = ['YouTube', 'Instagram', 'Facebook', 'Website'];
-      const platformCounts = platforms.map((name) => ({
-        name,
-        count: rows.filter((item) =>
-          (item.platform || 'Website').toLowerCase() === name.toLowerCase()
-        ).length,
-      }));
-
-      const categoryCounts = Array.from(
-        new Set(rows.map((item) => item.category || 'Other'))
-      ).map((name) => ({
-        name,
-        count: rows.filter((item) => (item.category || 'Other') === name).length,
-      }));
-
-      const reportDate = new Date().toLocaleString();
-
-      const html = `
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <meta charset="UTF-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1" />
-          <title>EASY LIFE - Video Library Report</title>
-          <style>
-            @page { size: A4; margin: 18mm 14mm; }
-            * { box-sizing: border-box; }
-            body {
-              font-family: Arial, sans-serif;
-              color: #172033;
-              margin: 0;
-              font-size: 11px;
-            }
-            .header {
-              background: #172b4d;
-              color: white;
-              padding: 25px;
-              border-radius: 10px;
-              margin-bottom: 22px;
-            }
-            .header h1 { margin: 0 0 7px; font-size: 27px; }
-            .header p { margin: 0; color: #dbe7ff; }
-            .date { margin-top: 12px; font-size: 10px; }
-            h2 { font-size: 16px; margin: 22px 0 10px; }
-            .total {
-              background: #edf4ff;
-              padding: 16px;
-              border-radius: 8px;
-              margin-bottom: 18px;
-            }
-            .total strong { font-size: 26px; color: #2563eb; }
-            table {
-              width: 100%;
-              border-collapse: collapse;
-              margin-bottom: 18px;
-            }
-            th {
-              background: #eaf0f8;
-              text-align: left;
-              padding: 9px 7px;
-            }
-            td {
-              padding: 9px 7px;
-              border-bottom: 1px solid #e4e8ef;
-              vertical-align: top;
-              overflow-wrap: anywhere;
-            }
-            a { color: #2563eb; text-decoration: none; }
-            .video-row { page-break-inside: avoid; }
-            .footer {
-              border-top: 1px solid #ddd;
-              margin-top: 25px;
-              padding-top: 10px;
-              color: #64748b;
-              font-size: 9px;
-              text-align: center;
-            }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <h1>EASY LIFE</h1>
-            <p>Personal Video Library Report</p>
-            <div class="date">Generated: ${escapeHtml(reportDate)}</div>
-          </div>
-
-          <div class="total">
-            <div>Total Saved Videos & Links</div>
-            <strong>${rows.length}</strong>
-          </div>
-
-          <h2>Platform Summary</h2>
-          <table>
-            <tr><th>Platform</th><th>Saved Links</th></tr>
-            ${platformCounts.map((item) => `
-              <tr><td>${item.name}</td><td>${item.count}</td></tr>
-            `).join('')}
-          </table>
-
-          <h2>Category Summary</h2>
-          <table>
-            <tr><th>Category</th><th>Saved Links</th></tr>
-            ${categoryCounts.map((item) => `
-              <tr><td>${escapeHtml(item.name)}</td><td>${item.count}</td></tr>
-            `).join('')}
-          </table>
-
-          <h2>My Saved Library</h2>
-          <table>
-            <tr>
-              <th style="width:7%">No.</th>
-              <th style="width:34%">Title</th>
-              <th style="width:17%">Platform</th>
-              <th style="width:16%">Category</th>
-              <th style="width:26%">Video Link</th>
-            </tr>
-            ${rows.map((item, index) => `
-              <tr class="video-row">
-                <td>${index + 1}</td>
-                <td>${escapeHtml(item.title || 'Untitled')}</td>
-                <td>${escapeHtml(item.platform || 'Website')}</td>
-                <td>${escapeHtml(item.category || 'Other')}</td>
-                <td><a href="${escapeHtml(item.url)}">${escapeHtml(item.url)}</a></td>
-              </tr>
-            `).join('')}
-          </table>
-
-          <div class="footer">
-            EASY LIFE • Your knowledge, organized. • Total records: ${rows.length}
-          </div>
-        </body>
-        </html>
-      `;
-
+      const rows = store.links.map((x,i)=>`<tr><td>${i+1}</td><td>${escapeHtml(x.title)}</td><td>${escapeHtml(x.platform)}</td><td>${escapeHtml(x.category)}</td><td><a href="${escapeHtml(x.url)}">${escapeHtml(x.url)}</a></td></tr>`).join('');
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>EASY LIFE Backup</title><style>@page{size:A4;margin:15mm}body{font-family:Arial;color:#152238;font-size:11px}header{background:#080D19;color:white;padding:22px;border-radius:10px}h1{margin:0;color:#fff}header p{color:#a9c7ff}table{width:100%;border-collapse:collapse;margin-top:20px}th{background:#155EEA;color:white}td,th{padding:8px;border:1px solid #d5deeb;text-align:left;vertical-align:top}a{color:#155EEA;word-break:break-all}</style></head><body><header><h1>EASY LIFE</h1><p>Personal link library backup</p><p>Created: ${escapeHtml(new Date().toLocaleString())} · Total: ${store.links.length}</p></header><table><tr><th>#</th><th>Title</th><th>Platform</th><th>Category</th><th>URL</th></tr>${rows}</table></body></html>`;
       if (Platform.OS === 'web') {
-        await Print.printAsync({ html });
-        return;
-      }
-
-      const file = await Print.printToFileAsync({ html });
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri, {
-          mimeType: 'application/pdf',
-          dialogTitle: 'Save EASY LIFE PDF Backup',
-        });
+        const w = window.open('','_blank');
+        if (!w) throw new Error('Popup blocked. Allow popups for this site.');
+        w.document.write(html); w.document.close(); w.focus(); w.print();
       } else {
-        Alert.alert('PDF created', file.uri);
+        const result = await Print.printToFileAsync({html});
+        await Sharing.shareAsync(result.uri,{mimeType:'application/pdf',dialogTitle:'EASY LIFE PDF Backup'});
       }
-    } catch (error) {
-      console.error('PDF error:', error);
-      Alert.alert('Error', 'Could not export PDF. Please try again.');
-    }
+    } catch (e) { console.error(e); message('PDF export failed',String(e)); }
+    finally { setBusy(false); }
   }
-  const filteredVideos = videos.filter((item) => {
-    const matchesCategory = category === 'All' || item.category === category;
-    const term = search.toLowerCase();
-    const matchesSearch =
-      item.title.toLowerCase().includes(term) ||
-      item.url.toLowerCase().includes(term);
-    return matchesCategory && matchesSearch;
-  });
+
+  async function openLink(link: string) {
+    try { await Linking.openURL(link); } catch { message('Cannot open link','Please try again.'); }
+  }
+
+  if (!ready) return <View style={s.loading}><ActivityIndicator color={C.blue} size="large"/><Text style={s.muted}>Loading EASY LIFE…</Text></View>;
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.logo}>EASY<Text style={styles.logoBlue}> LIFE</Text></Text>
-            <Text style={styles.tagline}>Your knowledge, organized.</Text>
-          </View>
-          <View style={styles.logoIcon}>
-            <Text style={styles.logoIconText}>EL</Text>
-          </View>
+    <View style={s.screen}>
+      <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
+        <View style={s.topbar}>
+          <View><Text style={s.brand}>EASY <Text style={{color:C.blue}}>LIFE</Text></Text><Text style={s.topmeta}>MY PERSONAL LIBRARY</Text></View>
+          <View style={s.logo}><Text style={s.logoText}>EL</Text></View>
         </View>
 
-        <View style={styles.hero}>
-          <Text style={styles.eyebrow}>YOUR PERSONAL VIDEO LIBRARY</Text>
-          <Text style={styles.heroTitle}>Save it. Organize it.{"\n"}Find it anytime.</Text>
-          <Text style={styles.heroDescription}>
-            Keep your favourite videos and useful links in one place.
-          </Text>
+        <View style={s.stats}>
+          <View><Text style={s.statNum}>{store.links.length}</Text><Text style={s.statLabel}>SAVED LINKS</Text></View>
+          <View><Text style={s.statNum}>{store.categories.length}</Text><Text style={s.statLabel}>CATEGORIES</Text></View>
+          <View><Text style={s.statNum}>{new Set(store.links.map(x=>x.platform)).size}</Text><Text style={s.statLabel}>PLATFORMS</Text></View>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>🔗  Save a video link</Text>
-          <Text style={styles.helper}>Paste a YouTube, Instagram or Facebook link below.</Text>
-          <TextInput
-            value={url}
-            onChangeText={setUrl}
-            placeholder="Paste your video URL here..."
-            placeholderTextColor="#929BAA"
-            autoCapitalize="none"
-            keyboardType="url"
-            style={styles.input}
-          />
-          <ActionButton title="＋  Save Link" onPress={saveLink} />
-          <Text style={styles.localNote}>🔒 Your links are stored on this device.</Text>
-        </View>
-
-        <ActionButton title="📄  Export PDF Backup" onPress={exportPDF} secondary />
-
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Explore Categories</Text>
-          <Text style={styles.helper}>Choose a category to organize your links.</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {categories.map((item) => (
-              <Pressable
-                key={item.name}
-                onPress={() => setCategory(item.name)}
-                style={({ pressed }) => [
-                  styles.category,
-                  category === item.name && styles.categoryActive,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.categoryIcon}>{item.icon}</Text>
-                <Text style={[
-                  styles.categoryText,
-                  category === item.name && styles.categoryTextActive,
-                ]}>{item.name}</Text>
-              </Pressable>
-            ))}
+        <View style={s.panel}>
+          <Text style={s.heading}>Save a link</Text>
+          <TextInput value={url} onChangeText={setUrl} placeholder="Paste YouTube, Instagram, Facebook or website URL" placeholderTextColor={C.muted} autoCapitalize="none" keyboardType="url" style={s.input}/>
+          <TextInput value={title} onChangeText={setTitle} placeholder="Title (optional)" placeholderTextColor={C.muted} style={s.input}/>
+          <Text style={s.label}>SAVE TO CATEGORY</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}>
+            {store.categories.map(x=><Chip key={x} label={x} active={category===x} onPress={()=>setCategory(x)}/>)}
           </ScrollView>
+          <Button label="＋  SAVE LINK" onPress={saveLink}/>
         </View>
 
-        <View style={styles.section}>
-          <View style={styles.libraryHeader}>
-            <View>
-              <Text style={styles.sectionTitle}>My Library</Text>
-              <Text style={styles.helper}>{filteredVideos.length} saved links</Text>
-            </View>
-          </View>
+        <View style={s.rowBetween}><Text style={s.heading}>My Library</Text><Text style={s.muted}>{filtered.length} / {store.links.length}</Text></View>
+        <TextInput value={search} onChangeText={setSearch} placeholder="Search title, link or platform…" placeholderTextColor={C.muted} style={s.input}/>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8, paddingBottom:12}}>
+          <Chip label="All" active={activeCategory==='All'} onPress={()=>setActiveCategory('All')}/>
+          {store.categories.map(x=><Chip key={x} label={x} active={activeCategory===x} onPress={()=>setActiveCategory(x)}/>)}
+        </ScrollView>
 
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="🔍  Search your saved links..."
-            placeholderTextColor="#929BAA"
-            style={styles.searchInput}
-          />
+        {filtered.length===0 ? <View style={s.empty}><Text style={s.emptyTitle}>No saved links yet</Text><Text style={s.muted}>Paste a link above to add it to your library.</Text></View> :
+          filtered.map(item=><View key={item.id} style={s.linkCard}>
+            <Pressable onPress={()=>openLink(item.url)} style={{flex:1}}>
+              <Text style={s.linkTitle}>{item.title}</Text><Text style={s.linkMeta}>{item.platform} · {item.category}</Text><Text style={s.linkUrl} numberOfLines={1}>{item.url}</Text>
+            </Pressable>
+            <View style={s.actions}><SmallButton label="EDIT" onPress={()=>beginEdit(item)}/><SmallButton label="DELETE" danger onPress={()=>deleteLink(item.id)}/></View>
+          </View>)
+        }
 
-          {loading ? (
-            <Text style={styles.emptyText}>Loading your library...</Text>
-          ) : filteredVideos.length === 0 ? (
-            <View style={styles.empty}>
-              <Text style={styles.emptyIcon}>📂</Text>
-              <Text style={styles.emptyTitle}>Your library is empty</Text>
-              <Text style={styles.helper}>Save your first video link and it will appear here.</Text>
-            </View>
-          ) : (
-            filteredVideos.map((item) => (
-              <View key={item.id} style={styles.videoCard}>
-                <Pressable
-                  onPress={() => openLink(item.url)}
-                  style={({ pressed }) => [styles.videoMain, pressed && styles.pressed]}
-                >
-                  <Text style={styles.videoTitle}>{item.title}</Text>
-                  <Text style={styles.videoMeta}>
-                    {item.platform || 'Website'} • {item.category || 'Other'}
-                  </Text>
-                  <Text style={styles.videoUrl} numberOfLines={1}>{item.url}</Text>
-                  <Text style={styles.openText}>Tap to open ↗</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => deleteLink(item.id)}
-                  style={({ pressed }) => [styles.deleteButton, pressed && styles.pressed]}
-                >
-                  <Text style={styles.deleteText}>Delete</Text>
-                </Pressable>
-              </View>
-            ))
-          )}
+        <View style={s.panel}>
+          <Text style={s.heading}>Backup & Restore</Text>
+          <View style={s.actionGrid}><Button label="EXPORT PDF" onPress={exportPDF} secondary/><Button label="EXPORT JSON" onPress={exportJSON} secondary/><Button label="IMPORT JSON" onPress={importJSON} secondary/><Button label="CATEGORIES" onPress={()=>setShowCategory(true)} secondary/></View>
+          <Text style={s.note}>Backups contain your saved links, titles and categories. Keep a copy somewhere safe.</Text>
         </View>
-
-        <Text style={styles.footer}>EASY LIFE  •  YOUR DIGITAL LIBRARY</Text>
+        <Text style={s.footer}>EASY LIFE · STORED ON THIS DEVICE</Text>
       </ScrollView>
-    </SafeAreaView>
+
+      <Modal visible={!!editing} transparent animationType="fade" onRequestClose={()=>setEditing(null)}>
+        <View style={s.modalShade}><View style={s.modal}>
+          <Text style={s.heading}>Edit saved link</Text>
+          <TextInput value={editTitle} onChangeText={setEditTitle} placeholder="Link title" placeholderTextColor={C.muted} style={s.input}/>
+          <ScrollView horizontal>{store.categories.map(x=><Chip key={x} label={x} active={editCategory===x} onPress={()=>setEditCategory(x)}/>)}</ScrollView>
+          <Button label="SAVE CHANGES" onPress={saveEdit}/><SmallButton label="CANCEL" onPress={()=>setEditing(null)}/>
+        </View></View>
+      </Modal>
+
+      <Modal visible={showCategory} transparent animationType="fade" onRequestClose={()=>setShowCategory(false)}>
+        <View style={s.modalShade}><View style={s.modal}>
+          <Text style={s.heading}>Manage categories</Text>
+          <TextInput value={newCategory} onChangeText={setNewCategory} placeholder="New category name" placeholderTextColor={C.muted} style={s.input}/>
+          <Button label="ADD CATEGORY" onPress={addCategory}/>
+          <ScrollView style={{maxHeight:260}}>{store.categories.map(x=><View key={x} style={s.catRow}><Text style={s.body}>{x}</Text>{!DEFAULT_CATEGORIES.includes(x)&&<SmallButton label="REMOVE" danger onPress={()=>removeCategory(x)}/>}</View>)}</ScrollView>
+          <SmallButton label="CLOSE" onPress={()=>setShowCategory(false)}/>
+        </View></View>
+      </Modal>
+      {busy&&<View style={s.busy}><ActivityIndicator color="#fff"/><Text style={{color:'#fff'}}>Preparing PDF…</Text></View>}
+    </View>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F4F7FC' },
-  container: { padding: 20, paddingBottom: 45, maxWidth: 760, width: '100%', alignSelf: 'center' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
-  logo: { fontSize: 27, fontWeight: '900', color: '#17243A', letterSpacing: -1 },
-  logoBlue: { color: '#208AEF' },
-  tagline: { color: '#758198', fontSize: 13, marginTop: 3 },
-  logoIcon: { width: 46, height: 46, borderRadius: 15, backgroundColor: '#208AEF', alignItems: 'center', justifyContent: 'center' },
-  logoIconText: { color: '#FFFFFF', fontWeight: '900', fontSize: 17 },
-  hero: { backgroundColor: '#172C4D', borderRadius: 23, padding: 24, marginBottom: 18 },
-  eyebrow: { color: '#83BFFF', fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
-  heroTitle: { color: '#FFFFFF', fontSize: 30, lineHeight: 37, fontWeight: '900', marginTop: 14 },
-  heroDescription: { color: '#D0D9E8', fontSize: 14, lineHeight: 21, marginTop: 12 },
-  card: { backgroundColor: '#FFFFFF', padding: 20, borderRadius: 20, marginBottom: 14, borderWidth: 1, borderColor: '#E7ECF4' },
-  sectionTitle: { color: '#1D2A40', fontSize: 18, fontWeight: '800' },
-  helper: { color: '#7B879A', fontSize: 13, marginTop: 6, marginBottom: 12 },
-  input: { height: 50, borderWidth: 1, borderColor: '#DCE3EE', borderRadius: 12, paddingHorizontal: 14, color: '#1D2A40', fontSize: 14, marginTop: 12, marginBottom: 12, backgroundColor: '#FBFCFE' },
-  button: { minHeight: 49, backgroundColor: '#208AEF', borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginBottom: 10 },
-  buttonText: { color: '#FFFFFF', fontWeight: '800', fontSize: 15 },
-  secondaryButton: { backgroundColor: '#E8F2FF', borderWidth: 1, borderColor: '#D6E8FF' },
-  secondaryText: { color: '#176FC1' },
-  pressed: { opacity: 0.65, transform: [{ scale: 0.97 }] },
-  localNote: { color: '#8290A3', fontSize: 11, textAlign: 'center', marginTop: 5 },
-  section: { marginTop: 25 },
-  category: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E4EAF2', borderRadius: 14, paddingVertical: 12, paddingHorizontal: 16, marginRight: 9, alignItems: 'center', minWidth: 86 },
-  categoryActive: { backgroundColor: '#208AEF', borderColor: '#208AEF' },
-  categoryIcon: { fontSize: 21, marginBottom: 5 },
-  categoryText: { color: '#647188', fontSize: 12, fontWeight: '700' },
-  categoryTextActive: { color: '#FFFFFF' },
-  libraryHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  searchInput: { height: 47, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E4EAF2', borderRadius: 12, paddingHorizontal: 14, marginTop: 12, marginBottom: 13, color: '#1D2A40' },
-  empty: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 28, alignItems: 'center', borderWidth: 1, borderColor: '#E7ECF4' },
-  emptyIcon: { fontSize: 35, marginBottom: 10 },
-  emptyTitle: { fontSize: 16, fontWeight: '800', color: '#26344B' },
-  emptyText: { color: '#7B879A', textAlign: 'center', padding: 25 },
-  videoCard: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E4EAF2', borderRadius: 15, padding: 14, marginBottom: 10 },
-  videoMain: { paddingBottom: 8 },
-  videoTitle: { color: '#1D2A40', fontSize: 15, fontWeight: '800' },
-  videoMeta: { color: '#718099', fontSize: 12, marginTop: 5 },
-  videoUrl: { color: '#208AEF', fontSize: 12, marginTop: 7 },
-  openText: { color: '#208AEF', fontSize: 12, fontWeight: '800', marginTop: 7 },
-  deleteButton: { alignSelf: 'flex-end', paddingVertical: 7, paddingHorizontal: 13, backgroundColor: '#FFF0F0', borderRadius: 9 },
-  deleteText: { color: '#C63B3B', fontSize: 12, fontWeight: '800' },
-  footer: { textAlign: 'center', color: '#9AA5B5', fontSize: 10, letterSpacing: 1.4, marginTop: 35 },
+function Button({label,onPress,secondary=false}:{label:string;onPress:()=>void;secondary?:boolean}) {
+  return <Pressable onPress={onPress} style={({pressed})=>[s.button,secondary&&s.buttonSecondary,pressed&&s.pressed]}><Text style={[s.buttonText,secondary&&{color:C.text}]}>{label}</Text></Pressable>;
+}
+function SmallButton({label,onPress,danger=false}:{label:string;onPress:()=>void;danger?:boolean}) {
+  return <Pressable onPress={onPress} style={({pressed})=>[s.smallButton,danger&&{borderColor:'#79364A'},pressed&&s.pressed]}><Text style={{color:danger?C.red:C.muted,fontSize:11,fontWeight:'800'}}>{label}</Text></Pressable>;
+}
+function Chip({label,active,onPress}:{label:string;active:boolean;onPress:()=>void}) {
+  return <Pressable onPress={onPress} style={({pressed})=>[s.chip,active&&s.chipActive,pressed&&s.pressed]}><Text style={{color:active?'#fff':C.muted,fontSize:12,fontWeight:'700'}}>{label}</Text></Pressable>;
+}
+const s = StyleSheet.create({
+  screen:{flex:1,backgroundColor:C.bg},container:{width:'100%',maxWidth:850,alignSelf:'center',padding:20,paddingBottom:50},
+  loading:{flex:1,backgroundColor:C.bg,alignItems:'center',justifyContent:'center',gap:12},topbar:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:22},
+  brand:{fontSize:27,fontWeight:'900',color:C.text,letterSpacing:-1},topmeta:{fontSize:10,color:C.muted,letterSpacing:2,marginTop:3},
+  logo:{width:48,height:48,borderRadius:15,backgroundColor:C.blue,alignItems:'center',justifyContent:'center'},logoText:{color:'#fff',fontSize:17,fontWeight:'900'},
+  stats:{flexDirection:'row',justifyContent:'space-between',backgroundColor:C.panel,borderColor:C.border,borderWidth:1,borderRadius:18,padding:18,marginBottom:18},
+  statNum:{fontSize:24,fontWeight:'900',color:C.text},statLabel:{fontSize:9,color:C.muted,letterSpacing:1,marginTop:4},
+  panel:{backgroundColor:C.panel,borderColor:C.border,borderWidth:1,borderRadius:18,padding:17,marginBottom:20,gap:11},
+  heading:{fontSize:18,fontWeight:'900',color:C.text,marginBottom:4},input:{backgroundColor:C.bg,borderColor:C.border,borderWidth:1,borderRadius:11,paddingHorizontal:13,paddingVertical:13,color:C.text,fontSize:14},
+  label:{fontSize:10,color:C.muted,fontWeight:'800',letterSpacing:1},button:{backgroundColor:C.blue,borderRadius:11,padding:14,alignItems:'center',justifyContent:'center',marginTop:4},
+  buttonSecondary:{backgroundColor:C.panel2,borderWidth:1,borderColor:C.border,flex:1,minWidth:'45%'},buttonText:{color:'#fff',fontWeight:'900',fontSize:12,letterSpacing:.5},
+  chip:{paddingHorizontal:13,paddingVertical:9,borderRadius:20,backgroundColor:C.panel2,borderWidth:1,borderColor:C.border,marginRight:6,marginVertical:4},
+  chipActive:{backgroundColor:C.blue,borderColor:C.blue},pressed:{opacity:.65,transform:[{scale:.97}]},
+  rowBetween:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:10},muted:{color:C.muted,fontSize:12},
+  empty:{backgroundColor:C.panel,borderColor:C.border,borderWidth:1,borderRadius:16,padding:24,alignItems:'center',gap:8,marginBottom:18},emptyTitle:{color:C.text,fontWeight:'800',fontSize:16},
+  linkCard:{backgroundColor:C.panel,borderColor:C.border,borderWidth:1,borderRadius:14,padding:14,marginBottom:10,flexDirection:'row',gap:12,alignItems:'center'},
+  linkTitle:{color:C.text,fontWeight:'800',fontSize:14},linkMeta:{color:C.muted,fontSize:11,marginTop:5},linkUrl:{color:'#75A9FF',fontSize:11,marginTop:6},
+  actions:{gap:6},smallButton:{borderWidth:1,borderColor:C.border,borderRadius:8,paddingHorizontal:10,paddingVertical:8,alignItems:'center',marginVertical:2},
+  actionGrid:{flexDirection:'row',flexWrap:'wrap',gap:8},note:{color:C.muted,fontSize:11,lineHeight:17},footer:{textAlign:'center',color:'#60718D',fontSize:10,letterSpacing:1.4,marginTop:16},
+  modalShade:{flex:1,backgroundColor:'#000B',justifyContent:'center',padding:20},modal:{backgroundColor:C.panel,borderWidth:1,borderColor:C.border,borderRadius:18,padding:18,gap:12,maxWidth:520,width:'100%',alignSelf:'center'},
+  catRow:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',paddingVertical:8,borderBottomWidth:1,borderBottomColor:C.border},body:{color:C.text,fontSize:14},
+  busy:{position:'absolute',left:0,right:0,top:0,bottom:0,backgroundColor:'#0009',alignItems:'center',justifyContent:'center',gap:12}
 });
-
-
