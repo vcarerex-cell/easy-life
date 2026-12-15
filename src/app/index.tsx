@@ -159,30 +159,169 @@ export default function HomeScreen() {
         return;
       }
 
+      const escapeHtml = (value: string) =>
+        String(value ?? '').replace(/[&<>"']/g, (char) => ({
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#39;',
+        })[char] || char);
+
+      const platforms = ['YouTube', 'Instagram', 'Facebook', 'Website'];
+      const platformCounts = platforms.map((name) => ({
+        name,
+        count: rows.filter((item) =>
+          (item.platform || 'Website').toLowerCase() === name.toLowerCase()
+        ).length,
+      }));
+
+      const categoryCounts = Array.from(
+        new Set(rows.map((item) => item.category || 'Other'))
+      ).map((name) => ({
+        name,
+        count: rows.filter((item) => (item.category || 'Other') === name).length,
+      }));
+
+      const reportDate = new Date().toLocaleString();
+
       const html = `
-        <html><body style="font-family:Arial;padding:24px">
-        <h1>EASY LIFE</h1><p>Your personal video library</p>
-        ${rows.map((item, index) => `
-          <div style="padding:12px;border-bottom:1px solid #ddd">
-            <b>${index + 1}. ${item.title}</b><br/>
-            ${item.platform || ''} • ${item.category || 'Other'}<br/>
-            <a href="${item.url}">${item.url}</a>
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="UTF-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <title>EASY LIFE - Video Library Report</title>
+          <style>
+            @page { size: A4; margin: 18mm 14mm; }
+            * { box-sizing: border-box; }
+            body {
+              font-family: Arial, sans-serif;
+              color: #172033;
+              margin: 0;
+              font-size: 11px;
+            }
+            .header {
+              background: #172b4d;
+              color: white;
+              padding: 25px;
+              border-radius: 10px;
+              margin-bottom: 22px;
+            }
+            .header h1 { margin: 0 0 7px; font-size: 27px; }
+            .header p { margin: 0; color: #dbe7ff; }
+            .date { margin-top: 12px; font-size: 10px; }
+            h2 { font-size: 16px; margin: 22px 0 10px; }
+            .total {
+              background: #edf4ff;
+              padding: 16px;
+              border-radius: 8px;
+              margin-bottom: 18px;
+            }
+            .total strong { font-size: 26px; color: #2563eb; }
+            table {
+              width: 100%;
+              border-collapse: collapse;
+              margin-bottom: 18px;
+            }
+            th {
+              background: #eaf0f8;
+              text-align: left;
+              padding: 9px 7px;
+            }
+            td {
+              padding: 9px 7px;
+              border-bottom: 1px solid #e4e8ef;
+              vertical-align: top;
+              overflow-wrap: anywhere;
+            }
+            a { color: #2563eb; text-decoration: none; }
+            .video-row { page-break-inside: avoid; }
+            .footer {
+              border-top: 1px solid #ddd;
+              margin-top: 25px;
+              padding-top: 10px;
+              color: #64748b;
+              font-size: 9px;
+              text-align: center;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <h1>EASY LIFE</h1>
+            <p>Personal Video Library Report</p>
+            <div class="date">Generated: ${escapeHtml(reportDate)}</div>
           </div>
-        `).join('')}
-        </body></html>`;
+
+          <div class="total">
+            <div>Total Saved Videos & Links</div>
+            <strong>${rows.length}</strong>
+          </div>
+
+          <h2>Platform Summary</h2>
+          <table>
+            <tr><th>Platform</th><th>Saved Links</th></tr>
+            ${platformCounts.map((item) => `
+              <tr><td>${item.name}</td><td>${item.count}</td></tr>
+            `).join('')}
+          </table>
+
+          <h2>Category Summary</h2>
+          <table>
+            <tr><th>Category</th><th>Saved Links</th></tr>
+            ${categoryCounts.map((item) => `
+              <tr><td>${escapeHtml(item.name)}</td><td>${item.count}</td></tr>
+            `).join('')}
+          </table>
+
+          <h2>My Saved Library</h2>
+          <table>
+            <tr>
+              <th style="width:7%">No.</th>
+              <th style="width:34%">Title</th>
+              <th style="width:17%">Platform</th>
+              <th style="width:16%">Category</th>
+              <th style="width:26%">Video Link</th>
+            </tr>
+            ${rows.map((item, index) => `
+              <tr class="video-row">
+                <td>${index + 1}</td>
+                <td>${escapeHtml(item.title || 'Untitled')}</td>
+                <td>${escapeHtml(item.platform || 'Website')}</td>
+                <td>${escapeHtml(item.category || 'Other')}</td>
+                <td><a href="${escapeHtml(item.url)}">${escapeHtml(item.url)}</a></td>
+              </tr>
+            `).join('')}
+          </table>
+
+          <div class="footer">
+            EASY LIFE • Your knowledge, organized. • Total records: ${rows.length}
+          </div>
+        </body>
+        </html>
+      `;
+
+      if (Platform.OS === 'web') {
+        await Print.printAsync({ html });
+        return;
+      }
 
       const file = await Print.printToFileAsync({ html });
+
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri);
+        await Sharing.shareAsync(file.uri, {
+          mimeType: 'application/pdf',
+          dialogTitle: 'Save EASY LIFE PDF Backup',
+        });
       } else {
         Alert.alert('PDF created', file.uri);
       }
     } catch (error) {
       console.error('PDF error:', error);
-      Alert.alert('Error', 'Could not export PDF.');
+      Alert.alert('Error', 'Could not export PDF. Please try again.');
     }
   }
-
   const filteredVideos = videos.filter((item) => {
     const matchesCategory = category === 'All' || item.category === category;
     const term = search.toLowerCase();
@@ -355,3 +494,4 @@ const styles = StyleSheet.create({
   deleteText: { color: '#C63B3B', fontSize: 12, fontWeight: '800' },
   footer: { textAlign: 'center', color: '#9AA5B5', fontSize: 10, letterSpacing: 1.4, marginTop: 35 },
 });
+
