@@ -1,40 +1,51 @@
-﻿import * as SQLite from 'expo-sqlite';
+import * as SQLite from 'expo-sqlite';
 
 export const dbPromise = SQLite.openDatabaseAsync('easylife.db');
 
-export async function initializeDatabase() {
-  const db = await dbPromise;
+let initializationPromise: ReturnType<typeof SQLite.openDatabaseAsync> | null = null;
 
-  await db.execAsync(`
-    PRAGMA journal_mode = WAL;
+export function initializeDatabase() {
+  if (!initializationPromise) {
+    initializationPromise = (async () => {
+      const db = await dbPromise;
 
-    CREATE TABLE IF NOT EXISTS folders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    );
+      await db.execAsync(`
+        PRAGMA journal_mode = WAL;
 
-    CREATE TABLE IF NOT EXISTS videos (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
-      url TEXT NOT NULL,
-      platform TEXT,
-      folder_id INTEGER,
-      category TEXT DEFAULT 'Other',
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY (folder_id) REFERENCES folders(id)
-    );
-  `);
+        CREATE TABLE IF NOT EXISTS folders (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
 
-  const columns = await db.getAllAsync<{ name: string }>(
-    'PRAGMA table_info(videos)'
-  );
+        CREATE TABLE IF NOT EXISTS videos (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          title TEXT NOT NULL,
+          url TEXT NOT NULL,
+          platform TEXT,
+          folder_id INTEGER,
+          category TEXT DEFAULT 'Other',
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY (folder_id) REFERENCES folders(id)
+        );
+      `);
 
-  if (!columns.some((column) => column.name === 'category')) {
-    await db.execAsync(
-      "ALTER TABLE videos ADD COLUMN category TEXT DEFAULT 'Other'"
-    );
+      const columns = await db.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(videos)'
+      );
+
+      if (!columns.some((column) => column.name === 'category')) {
+        await db.execAsync(
+          "ALTER TABLE videos ADD COLUMN category TEXT DEFAULT 'Other'"
+        );
+      }
+
+      return db;
+    })().catch((error) => {
+      initializationPromise = null;
+      throw error;
+    });
   }
 
-  return db;
+  return initializationPromise;
 }
