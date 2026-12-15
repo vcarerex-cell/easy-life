@@ -1,6 +1,5 @@
 import { Stack } from 'expo-router';
 import { useEffect } from 'react';
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import { initializeDatabase } from '../database/db';
 
 export default function RootLayout() {
@@ -11,11 +10,8 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <>
-      <AnimatedSplashOverlay />
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="index" />
-      </Stack>
-    </>
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="index" />
+    </Stack>
   );
 }
