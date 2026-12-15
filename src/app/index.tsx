@@ -149,6 +149,7 @@ export default function HomeScreen() {
 
   async function exportPDF() {
     try {
+      await initializeDatabase();
       const db = await dbPromise;
       const rows = await db.getAllAsync<Video>(
         'SELECT title, url, platform, category FROM videos ORDER BY id DESC'
@@ -494,4 +495,5 @@ const styles = StyleSheet.create({
   deleteText: { color: '#C63B3B', fontSize: 12, fontWeight: '800' },
   footer: { textAlign: 'center', color: '#9AA5B5', fontSize: 10, letterSpacing: 1.4, marginTop: 35 },
 });
+
 
